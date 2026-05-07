@@ -1,0 +1,83 @@
+seed: 42
+
+paths:
+  data_root:    ./data
+  rsna_dir:     ./data/rsna
+  kermany_dir:  ./data/chest_xray
+  logs_dir:     ./logs
+  metrics_csv:  ./logs/metrics.csv
+  models_dir:   ./models
+  figures_dir:  ./logs/figures
+
+logging:
+  level:  INFO
+  format: "%(asctime)s | %(levelname)s | %(name)s | %(message)s"
+
+dataset:
+  primary:        kermany
+  auto_fallback:  true
+  image_size:     160
+  num_classes:    2
+  val_ratio:      0.15
+  test_ratio:     0.15
+  num_workers:    0
+  dirichlet_alpha: 0.3
+
+model:
+  name:        efficientnet_b0
+  pretrained:  true
+  dropout:     0.2
+
+federated:
+  num_rounds:              10
+  num_clients:             6
+  fraction_fit:            1.0
+  fraction_evaluate:       1.0
+  min_available_clients:   4
+  client_timeout_seconds:  600
+  tiers:
+    A:
+      count:          2
+      local_epochs:   5
+      batch_size:     16
+      learning_rate:  0.0005
+      weight:         1.0
+      compression:    false
+      prune_ratio:    0.0
+    B:
+      count:          2
+      local_epochs:   3
+      batch_size:     8
+      learning_rate:  0.0005
+      weight:         0.75
+      compression:    true
+      prune_ratio:    0.3
+    C:
+      count:          2
+      local_epochs:   1
+      batch_size:     4
+      learning_rate:  0.0005
+      weight:         0.5
+      compression:    true
+      prune_ratio:    0.6
+
+fedprox:
+  mu: 0.01
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  grpc_max_message_length: 536870912
+
+compression:
+  int8_quantization: true
+  pruning_method:    magnitude
+
+dashboard:
+  refresh_seconds: 5
+  metrics_csv:     ./logs/metrics.csv
+
+privacy:
+  enabled: false
+  clip_norm: 1.0
+  noise_sigma: 0.5

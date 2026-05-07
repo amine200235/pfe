@@ -1,0 +1,25 @@
+# Virtual environment
+.venv/
+__pycache__/
+*.pyc
+
+# Dataset files (too large for git)
+chest-xray-pneumonia.zip
+chest-xray-pneumonia/
+
+# Pytest cache
+.pytest_cache/
+
+# IDE
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+
+# Model weights (optional - uncomment if too large)
+# models/

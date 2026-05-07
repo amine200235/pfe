@@ -1,0 +1,119 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: Dockerfile.server
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+    networks:
+      - fl_network
+
+  client_a1:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["0", "A"]
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - server
+    networks:
+      - fl_network
+    deploy:
+      resources:
+        limits:
+          cpus: '1.5'
+          memory: 1G
+
+  client_a2:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["1", "A"]
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - server
+    networks:
+      - fl_network
+    deploy:
+      resources:
+        limits:
+          cpus: '1.5'
+          memory: 1G
+
+  client_b1:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["2", "B"]
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - server
+    networks:
+      - fl_network
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 768M
+
+  client_b2:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["3", "B"]
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - server
+    networks:
+      - fl_network
+    deploy:
+      resources:
+        limits:
+          cpus: '1.0'
+          memory: 768M
+
+  client_c1:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["4", "C"]
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - server
+    networks:
+      - fl_network
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 384M
+
+  client_c2:
+    build:
+      context: .
+      dockerfile: Dockerfile.client
+    command: ["5", "C"]
+    volumes:
+      - ./data:/app/data
+    depends_on:
+      - server
+    networks:
+      - fl_network
+    deploy:
+      resources:
+        limits:
+          cpus: '0.5'
+          memory: 384M
+
+networks:
+  fl_network:
+    driver: bridge
