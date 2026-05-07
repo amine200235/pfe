@@ -30,3 +30,22 @@ NODE_ENV = "production"
 
 [services.production.health.startup]
 path = "/api/healthz"
+
+[[services]]
+localPort = 8000
+name = "FL Python Service"
+paths = ["/fl"]
+
+[services.development]
+run = "FL_PORT=8000 python artifacts/fl-python/main.py"
+
+[services.production]
+
+[services.production.run]
+args = ["python", "artifacts/fl-python/main.py"]
+
+[services.production.run.env]
+FL_PORT = "8000"
+
+[services.production.health.startup]
+path = "/fl/healthz"

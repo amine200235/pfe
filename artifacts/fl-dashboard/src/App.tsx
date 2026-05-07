@@ -11,6 +11,7 @@ import Clients from "@/pages/clients";
 import Rounds from "@/pages/rounds";
 import Privacy from "@/pages/privacy";
 import Communication from "@/pages/communication";
+import Simulation from "@/pages/simulation";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -31,6 +32,7 @@ function Router() {
         <Route path="/rounds" component={Rounds} />
         <Route path="/privacy" component={Privacy} />
         <Route path="/communication" component={Communication} />
+        <Route path="/simulation" component={Simulation} />
         <Route component={NotFound} />
       </Switch>
     </Layout>

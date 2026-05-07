@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
-import { Activity, Users, Shield, Radio, Database, ChevronRight, Stethoscope } from "lucide-react";
+import { Activity, Users, Shield, Radio, Database, ChevronRight, Stethoscope, FlaskConical } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: Activity },
@@ -8,6 +8,10 @@ const NAV_ITEMS = [
   { href: "/rounds", label: "Training Rounds", icon: Database },
   { href: "/privacy", label: "Privacy Budget", icon: Shield },
   { href: "/communication", label: "Communication", icon: Radio },
+];
+
+const SIM_ITEMS = [
+  { href: "/simulation", label: "Live Simulation", icon: FlaskConical },
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {
@@ -42,6 +46,27 @@ export function Layout({ children }: { children: React.ReactNode }) {
                   )}
                 >
                   <Icon className={cn("h-4 w-4", isActive ? "text-primary" : "text-muted-foreground group-hover:text-foreground")} />
+                  {item.label}
+                  {isActive && <ChevronRight className="h-4 w-4 ml-auto opacity-50" />}
+                </div>
+              </Link>
+            );
+          })}
+          <div className="text-xs font-mono text-muted-foreground/70 mt-6 mb-3 px-3 uppercase tracking-wider">Python / PyTorch</div>
+          {SIM_ITEMS.map((item) => {
+            const isActive = location === item.href;
+            const Icon = item.icon;
+            return (
+              <Link key={item.href} href={item.href}>
+                <div
+                  className={cn(
+                    "flex items-center gap-3 px-3 py-2.5 rounded-md text-sm font-medium transition-all group cursor-pointer",
+                    isActive
+                      ? "bg-chart-2/10 text-chart-2 border border-chart-2/20"
+                      : "text-muted-foreground hover:bg-secondary hover:text-foreground border border-transparent"
+                  )}
+                >
+                  <Icon className={cn("h-4 w-4", isActive ? "text-chart-2" : "text-muted-foreground group-hover:text-foreground")} />
                   {item.label}
                   {isActive && <ChevronRight className="h-4 w-4 ml-auto opacity-50" />}
                 </div>
