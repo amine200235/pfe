@@ -3,13 +3,19 @@ info:
   # Do not change the title, if the title changes, the import paths will be broken
   title: Api
   version: 0.1.0
-  description: API specification
+  description: Federated Learning Dashboard API
 servers:
   - url: /api
     description: Base API path
 tags:
   - name: health
     description: Health operations
+  - name: rounds
+    description: FL training rounds
+  - name: clients
+    description: FL client nodes
+  - name: metrics
+    description: Aggregated metrics and stats
 paths:
   /healthz:
     get:
@@ -24,6 +30,176 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /rounds:
+    get:
+      operationId: listRounds
+      tags: [rounds]
+      summary: List all training rounds
+      responses:
+        "200":
+          description: List of FL rounds
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Round"
+
+  /rounds/latest:
+    get:
+      operationId: getLatestRound
+      tags: [rounds]
+      summary: Get the latest training round
+      responses:
+        "200":
+          description: Latest round
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Round"
+        "404":
+          description: No rounds yet
+
+  /rounds/{roundId}:
+    get:
+      operationId: getRound
+      tags: [rounds]
+      parameters:
+        - name: roundId
+          in: path
+          required: true
+          schema:
+            type: integer
+      summary: Get a specific round
+      responses:
+        "200":
+          description: Round details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Round"
+
+  /clients:
+    get:
+      operationId: listClients
+      tags: [clients]
+      summary: List all FL clients
+      responses:
+        "200":
+          description: List of clients
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Client"
+
+  /clients/{clientId}:
+    get:
+      operationId: getClient
+      tags: [clients]
+      parameters:
+        - name: clientId
+          in: path
+          required: true
+          schema:
+            type: string
+      summary: Get a specific client
+      responses:
+        "200":
+          description: Client details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Client"
+
+  /metrics/summary:
+    get:
+      operationId: getMetricsSummary
+      tags: [metrics]
+      summary: Get aggregated training summary statistics
+      responses:
+        "200":
+          description: Summary stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MetricsSummary"
+
+  /metrics/accuracy-over-rounds:
+    get:
+      operationId: getAccuracyOverRounds
+      tags: [metrics]
+      summary: Get accuracy progression per round per tier
+      responses:
+        "200":
+          description: Accuracy data per round
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/RoundAccuracy"
+
+  /metrics/privacy-budget:
+    get:
+      operationId: getPrivacyBudget
+      tags: [metrics]
+      summary: Get differential privacy budget usage over rounds
+      responses:
+        "200":
+          description: Privacy budget per round
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/PrivacyBudgetEntry"
+
+  /metrics/communication-cost:
+    get:
+      operationId: getCommunicationCost
+      tags: [metrics]
+      summary: Get communication cost per tier per round
+      responses:
+        "200":
+          description: Communication cost entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/CommunicationCostEntry"
+
+  /metrics/client-entries:
+    get:
+      operationId: getClientEntries
+      tags: [metrics]
+      summary: Get per-client per-round metric entries
+      responses:
+        "200":
+          description: All client metric entries
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/ClientMetricEntry"
+
+  /metrics/export:
+    get:
+      operationId: exportMetricsCsv
+      tags: [metrics]
+      summary: Export metrics as CSV
+      responses:
+        "200":
+          description: CSV file
+          content:
+            text/csv:
+              schema:
+                type: string
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +210,211 @@ components:
       required:
         - status
 
+    Round:
+      type: object
+      properties:
+        id:
+          type: integer
+        roundNumber:
+          type: integer
+        globalAccuracy:
+          type: number
+        globalLoss:
+          type: number
+        activeClients:
+          type: integer
+        totalClients:
+          type: integer
+        status:
+          type: string
+          enum: [pending, in_progress, completed, failed]
+        startedAt:
+          type: string
+          format: date-time
+        completedAt:
+          type: string
+          format: date-time
+          nullable: true
+        durationSeconds:
+          type: number
+          nullable: true
+        epsilonSpent:
+          type: number
+      required:
+        - id
+        - roundNumber
+        - globalAccuracy
+        - globalLoss
+        - activeClients
+        - totalClients
+        - status
+        - startedAt
+        - epsilonSpent
+
+    Client:
+      type: object
+      properties:
+        id:
+          type: string
+        clientId:
+          type: string
+        tier:
+          type: string
+          enum: [A, B, C]
+        status:
+          type: string
+          enum: [connected, disconnected, training, idle]
+        lastRound:
+          type: integer
+          nullable: true
+        nSamples:
+          type: integer
+        cpuLimit:
+          type: number
+        ramLimitMb:
+          type: integer
+        batchSize:
+          type: integer
+        localEpochs:
+          type: integer
+        compressionEnabled:
+          type: boolean
+      required:
+        - id
+        - clientId
+        - tier
+        - status
+        - nSamples
+        - cpuLimit
+        - ramLimitMb
+        - batchSize
+        - localEpochs
+        - compressionEnabled
+
+    MetricsSummary:
+      type: object
+      properties:
+        totalRounds:
+          type: integer
+        completedRounds:
+          type: integer
+        bestAccuracy:
+          type: number
+        latestAccuracy:
+          type: number
+        latestLoss:
+          type: number
+        totalClientsConnected:
+          type: integer
+        totalEpsilonSpent:
+          type: number
+        averageDurationSeconds:
+          type: number
+        tierAAccuracy:
+          type: number
+        tierBAccuracy:
+          type: number
+        tierCAccuracy:
+          type: number
+      required:
+        - totalRounds
+        - completedRounds
+        - bestAccuracy
+        - latestAccuracy
+        - latestLoss
+        - totalClientsConnected
+        - totalEpsilonSpent
+        - averageDurationSeconds
+        - tierAAccuracy
+        - tierBAccuracy
+        - tierCAccuracy
+
+    RoundAccuracy:
+      type: object
+      properties:
+        roundNumber:
+          type: integer
+        globalAccuracy:
+          type: number
+        tierAAccuracy:
+          type: number
+        tierBAccuracy:
+          type: number
+        tierCAccuracy:
+          type: number
+        globalLoss:
+          type: number
+      required:
+        - roundNumber
+        - globalAccuracy
+        - tierAAccuracy
+        - tierBAccuracy
+        - tierCAccuracy
+        - globalLoss
+
+    PrivacyBudgetEntry:
+      type: object
+      properties:
+        roundNumber:
+          type: integer
+        epsilonSpentThisRound:
+          type: number
+        cumulativeEpsilon:
+          type: number
+        delta:
+          type: number
+      required:
+        - roundNumber
+        - epsilonSpentThisRound
+        - cumulativeEpsilon
+        - delta
+
+    CommunicationCostEntry:
+      type: object
+      properties:
+        roundNumber:
+          type: integer
+        tierA:
+          type: number
+        tierB:
+          type: number
+        tierC:
+          type: number
+      required:
+        - roundNumber
+        - tierA
+        - tierB
+        - tierC
+
+    ClientMetricEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        roundNumber:
+          type: integer
+        clientId:
+          type: string
+        tier:
+          type: string
+          enum: [A, B, C]
+        loss:
+          type: number
+        accuracy:
+          type: number
+        nSamples:
+          type: integer
+        durationSeconds:
+          type: number
+        epsilonSpent:
+          type: number
+      required:
+        - id
+        - roundNumber
+        - clientId
+        - tier
+        - loss
+        - accuracy
+        - nSamples
+        - durationSeconds
+        - epsilonSpent
