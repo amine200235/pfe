@@ -1,13 +1,13 @@
 """
 FL MEDIC-NET — Python / PyTorch Federated Learning Service
-FastAPI app that runs a real FedProx + DP-SGD simulation and streams
-results over Server-Sent Events (SSE).
+FastAPI app orchestrating a heterogeneous dual-server FL simulation.
 
 Routes (all under /fl):
-  GET  /fl/status      — current simulation state
-  POST /fl/simulate    — start a new training run
-  POST /fl/reset       — clear results and reset state
-  GET  /fl/stream      — SSE event stream (real-time round updates)
+  GET  /fl/healthz    — liveness probe
+  GET  /fl/status     — full simulation state + model/server metadata
+  POST /fl/simulate   — start a new 30-round training run
+  POST /fl/reset      — clear state
+  GET  /fl/stream     — SSE event stream (real-time round/client/server updates)
 """
 
 import asyncio
@@ -27,64 +27,65 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from fl_client import train_client, TIER_BATCH, TIER_EPOCHS, C_CLIP, SIGMA
+from config import ALL_CLIENTS, CLIENT_MAP, ALL_SERVERS, C_CLIP, SIGMA
+from fl_client import train_client, capability_score
 from fl_data import generate_client_data, get_dataloader
-from fl_model import fedavg, get_fresh_model
+from fl_model import get_fresh_model, fedavg
+from fl_server import HierarchicalAggregator
 import db
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s — %(message)s",
 )
-logger = logging.getLogger("fl_server")
+logger = logging.getLogger("fl_server_main")
 
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
 # Static model metadata (computed once at startup)
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+
+_FULL_MODEL_PARAMS = get_fresh_model().count_parameters()
+
 _MODEL_META = {
-    "model_params": get_fresh_model().count_parameters(),
-    "architecture": "MedicalCNN (EfficientNet-B0 inspired, ~120K params)",
-    "fl_strategy": "FedProx (μ=0.01) + Weighted FedAvg",
-    "privacy": f"DP-SGD  C={C_CLIP}  σ={SIGMA}  δ=1e-5",
-    "quantisation": "INT8 dynamic (Tier C only)",
+    "model_params": _FULL_MODEL_PARAMS,
+    "architecture": f"MedicalCNN (EfficientNet-B0 style, {_FULL_MODEL_PARAMS:,} params) + LightweightCNN (Tier D, ~3.2K params)",
+    "fl_strategy": "Hierarchical FedProx (μ=0.01) + Weighted FedAvg (capability-biased)",
+    "privacy": f"DP-SGD  C={C_CLIP}  σ={SIGMA}  δ=1e-5  (Tier S exempt)",
+    "quantisation": "INT8 dynamic (Tier C/D) + Top-10% sparsification (Tier D)",
     "dataset": "Synthetic Non-IID via Dirichlet(α=0.3), 32×32 grayscale",
+    "servers": 2,
+    "total_clients": len(ALL_CLIENTS),
+    "tiers": "S / A / B / C / D",
 }
 
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
 # Global simulation state
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
 
-CLIENT_CONFIG = [
-    {"id": "client_1", "client_id": "client_1", "tier": "A",
-     "cpu_limit": 1.0, "ram_limit_mb": 1024, "batch_size": 16, "local_epochs": 3, "compression_enabled": False},
-    {"id": "client_2", "client_id": "client_2", "tier": "A",
-     "cpu_limit": 1.0, "ram_limit_mb": 1024, "batch_size": 16, "local_epochs": 3, "compression_enabled": False},
-    {"id": "client_3", "client_id": "client_3", "tier": "B",
-     "cpu_limit": 0.75, "ram_limit_mb": 768, "batch_size": 8, "local_epochs": 2, "compression_enabled": False},
-    {"id": "client_4", "client_id": "client_4", "tier": "B",
-     "cpu_limit": 0.75, "ram_limit_mb": 768, "batch_size": 8, "local_epochs": 2, "compression_enabled": False},
-    {"id": "client_5", "client_id": "client_5", "tier": "C",
-     "cpu_limit": 0.5, "ram_limit_mb": 384, "batch_size": 4, "local_epochs": 1, "compression_enabled": True},
-    {"id": "client_6", "client_id": "client_6", "tier": "C",
-     "cpu_limit": 0.5, "ram_limit_mb": 384, "batch_size": 4, "local_epochs": 1, "compression_enabled": True},
-]
+def _init_state() -> dict:
+    return {
+        "status": "idle",
+        "current_round": 0,
+        "total_rounds": 30,
+        "rounds": [],
+        "client_statuses": {c.id: "idle" for c in ALL_CLIENTS},
+        "client_bytes": {c.id: 0 for c in ALL_CLIENTS},
+        "client_accuracies": {c.id: None for c in ALL_CLIENTS},
+        "servers": [
+            {"id": s.id, "name": s.name, "role": s.role,
+             "status": "online", "clients": s.client_ids,
+             "aggregation_ms": 0, "failover_count": 0}
+            for s in ALL_SERVERS
+        ],
+        "server_event": None,
+        "error": None,
+        "started_at": None,
+        "completed_at": None,
+    }
 
-sim_state = {
-    "status": "idle",        # idle | running | complete | error
-    "current_round": 0,
-    "total_rounds": 30,
-    "rounds": [],            # list of completed round summaries
-    "client_statuses": {     # clientId → status string
-        c["client_id"]: "idle" for c in CLIENT_CONFIG
-    },
-    "error": None,
-    "started_at": None,
-    "completed_at": None,
-}
-
-# Thread-safe broadcast queue — subscribers get a copy
-_subscribers: list[queue.Queue] = []
+sim_state = _init_state()
 _state_lock = threading.Lock()
+_subscribers: list[queue.Queue] = []
 
 
 def broadcast(event_type: str, data: dict) -> None:
@@ -96,27 +97,42 @@ def broadcast(event_type: str, data: dict) -> None:
         except queue.Full:
             dead.append(q)
     for q in dead:
-        _subscribers.remove(q)
+        try:
+            _subscribers.remove(q)
+        except ValueError:
+            pass
 
 
-# ─────────────────────────────────────────────
-# Core FL simulation (runs in background thread)
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
+# Simulation loop
+# ─────────────────────────────────────────────────────────────────────────────
 
 def run_simulation(total_rounds: int = 30) -> None:
     global sim_state
-    logger.info("=== FL MEDIC-NET simulation starting ===")
+    logger.info("=== FL MEDIC-NET heterogeneous simulation starting ===")
 
     try:
-        # Reset DB
         db.reset_simulation_data()
 
-        # Seed client records
-        client_records = [{**c, "status": "idle", "n_samples": 0, "last_round": None}
-                          for c in CLIENT_CONFIG]
+        # Seed DB client records
+        client_records = []
+        for c in ALL_CLIENTS:
+            client_records.append({
+                "id": c.id,
+                "client_id": c.id,
+                "tier": c.tier,
+                "status": "idle",
+                "n_samples": 0,
+                "cpu_limit": c.cpu_limit,
+                "ram_limit_mb": c.ram_limit_mb,
+                "batch_size": c.batch_size,
+                "local_epochs": c.local_epochs,
+                "compression_enabled": c.compression != "none",
+                "last_round": None,
+            })
         db.upsert_clients(client_records)
 
-        global_model = get_fresh_model()
+        aggregator = HierarchicalAggregator()
         cumulative_epsilon = 0.0
 
         with _state_lock:
@@ -124,138 +140,190 @@ def run_simulation(total_rounds: int = 30) -> None:
             sim_state["rounds"] = []
             sim_state["current_round"] = 0
 
-        broadcast("simulation_started", {"total_rounds": total_rounds})
+        broadcast("simulation_started", {
+            "total_rounds": total_rounds,
+            "clients": len(ALL_CLIENTS),
+            "servers": len(ALL_SERVERS),
+        })
 
         for round_num in range(1, total_rounds + 1):
             round_start = datetime.now(timezone.utc)
 
-            # client_6 simulates dropout after round 27 (FedProx resilience demo)
-            active_clients = CLIENT_CONFIG if round_num <= 27 else CLIENT_CONFIG[:5]
-            active_ids = [c["client_id"] for c in active_clients]
+            # ── Server health check / failover ────────────────────────────────
+            failover_event = aggregator.maybe_failover(round_num)
+
+            # ── Determine active clients ─────────────────────────────────────
+            # client_6 simulates dropout after round 27 (FedProx resilience)
+            active_clients = [c for c in ALL_CLIENTS if not (c.id == "client_6" and round_num > 27)]
+            active_ids = [c.id for c in active_clients]
 
             with _state_lock:
                 sim_state["current_round"] = round_num
-                for c in CLIENT_CONFIG:
-                    cid = c["client_id"]
-                    if cid in active_ids:
-                        sim_state["client_statuses"][cid] = "training"
-                    else:
-                        sim_state["client_statuses"][cid] = "disconnected"
+                sim_state["server_event"] = failover_event
+                sim_state["servers"] = aggregator.servers_to_dict()
+                for c in ALL_CLIENTS:
+                    sim_state["client_statuses"][c.id] = (
+                        "training" if c.id in active_ids else "disconnected"
+                    )
 
             broadcast("round_started", {
                 "round": round_num,
                 "active_clients": active_ids,
                 "client_statuses": dict(sim_state["client_statuses"]),
+                "servers": aggregator.servers_to_dict(),
+                "server_event": failover_event,
             })
 
-            # ── Local training on each active client ──
-            all_weights = []
-            all_sample_counts = []
+            # ── Local training (per-server groups) ───────────────────────────
+            server_client_weights: dict[int, list] = {0: [], 1: []}
+            server_sample_counts:  dict[int, list] = {0: [], 1: []}
+            server_cap_scores:     dict[int, list] = {0: [], 1: []}
             round_client_metrics = []
+            total_bytes = 0
 
-            for c in active_clients:
-                cid = c["client_id"]
-                tier = c["tier"]
-                batch_size = TIER_BATCH[tier]
+            for cfg in active_clients:
+                srv = aggregator.get_server(cfg.server_id)
+                global_model = srv.model if srv.is_available else aggregator.global_model
 
-                images, labels, pneumonia_frac, n_samples = generate_client_data(
-                    int(cid.split("_")[1]), tier, round_seed=round_num
+                images, labels, _, n_samples = generate_client_data(
+                    int(cfg.id.split("_")[1]), cfg.tier, round_seed=round_num
                 )
-                loader = get_dataloader(images, labels, batch_size)
+                loader = get_dataloader(images, labels, cfg.batch_size)
+
                 weights, metrics = train_client(
-                    cid, tier, global_model, loader, n_samples, round_num
+                    cfg, global_model, loader, n_samples, round_num
                 )
-                all_weights.append(weights)
-                all_sample_counts.append(n_samples)
+
+                cstatus = "dropout" if metrics["dropout"] else "connected"
+
+                if weights is not None:
+                    sid = cfg.server_id if aggregator.get_server(cfg.server_id).is_available else \
+                          (1 if cfg.server_id == 0 else 0)
+                    server_client_weights[sid].append(weights)
+                    server_sample_counts[sid].append(
+                        metrics["n_samples"] * metrics["capability_score"]
+                    )
+                    server_cap_scores[sid].append(metrics["capability_score"])
+                    total_bytes += metrics["bytes_up"]
+
                 round_client_metrics.append({
                     "round_number": round_num,
-                    "client_id": cid,
-                    "tier": tier,
-                    **metrics,
+                    "client_id": cfg.id,
+                    "tier": cfg.tier,
+                    "loss": metrics["loss"] if not metrics["dropout"] else 0.0,
+                    "accuracy": metrics["accuracy"] if not metrics["dropout"] else 0.0,
+                    "n_samples": metrics["n_samples"],
+                    "duration_seconds": metrics["duration_s"],
+                    "epsilon_spent": metrics["epsilon_spent"],
                 })
+
+                with _state_lock:
+                    sim_state["client_statuses"][cfg.id] = cstatus
+                    if metrics["bytes_up"]:
+                        sim_state["client_bytes"][cfg.id] = \
+                            sim_state["client_bytes"].get(cfg.id, 0) + metrics["bytes_up"]
+                    if metrics.get("accuracy") is not None:
+                        sim_state["client_accuracies"][cfg.id] = round(metrics["accuracy"], 4)
 
                 broadcast("client_done", {
                     "round": round_num,
-                    "client_id": cid,
-                    "tier": tier,
+                    "client_id": cfg.id,
+                    "tier": cfg.tier,
+                    "server_id": cfg.server_id,
                     "accuracy": metrics["accuracy"],
                     "loss": metrics["loss"],
                     "epsilon": metrics["epsilon_spent"],
+                    "bytes_up": metrics["bytes_up"],
+                    "sparsity": metrics.get("sparsity_ratio"),
+                    "dropout": metrics["dropout"],
                 })
 
-            # ── FedProx / weighted FedAvg aggregation ──
-            global_weights = fedavg(
-                global_model.get_weights(), all_weights, all_sample_counts
-            )
-            global_model.set_weights(global_weights)
+            # ── Per-server aggregation ────────────────────────────────────────
+            for srv in aggregator.servers:
+                if srv.is_available and server_client_weights[srv.id]:
+                    srv.aggregate(
+                        server_client_weights[srv.id],
+                        server_sample_counts[srv.id],
+                        server_cap_scores[srv.id],
+                        round_num,
+                    )
 
-            # Evaluate global model on held-out synthetic data
-            global_model.eval()
+            # ── Global hierarchical aggregation ───────────────────────────────
+            aggregator.global_aggregate(round_num)
+
+            # ── Global evaluation ─────────────────────────────────────────────
+            aggregator.global_model.eval()
             eval_images, eval_labels, _, _ = generate_client_data(
-                0, "A", round_seed=round_num + 10000
+                0, "A", round_seed=round_num + 10_000
             )
             with torch.no_grad():
-                outputs = global_model(eval_images)
-                preds = outputs.argmax(dim=1)
+                out   = aggregator.global_model(eval_images)
+                preds = out.argmax(dim=1)
                 global_accuracy = (preds == eval_labels).float().mean().item()
-                global_loss = torch.nn.CrossEntropyLoss()(outputs, eval_labels).item()
-            global_model.train()
+                global_loss     = torch.nn.CrossEntropyLoss()(out, eval_labels).item()
+            aggregator.global_model.train()
 
-            round_end = datetime.now(timezone.utc)
-            duration_s = (round_end - round_start).total_seconds()
-            round_epsilon = max(m["epsilon_spent"] for m in round_client_metrics)
-            cumulative_epsilon += round_epsilon
+            round_end    = datetime.now(timezone.utc)
+            duration_s   = (round_end - round_start).total_seconds()
+            round_eps    = max((m["epsilon_spent"] for m in round_client_metrics), default=0.0)
+            cumulative_epsilon += round_eps
+            n_active     = sum(1 for m in round_client_metrics if not round_client_metrics[0].get("dropout", False))
 
             round_summary = {
                 "round_number": round_num,
                 "global_accuracy": round(global_accuracy, 4),
-                "global_loss": round(global_loss, 4),
-                "active_clients": len(active_clients),
-                "total_clients": len(CLIENT_CONFIG),
+                "global_loss":     round(global_loss, 4),
+                "active_clients":  len([c for c in active_clients]),
+                "total_clients":   len(ALL_CLIENTS),
                 "status": "completed",
-                "started_at": round_start.isoformat(),
-                "completed_at": round_end.isoformat(),
+                "started_at":       round_start.isoformat(),
+                "completed_at":     round_end.isoformat(),
                 "duration_seconds": round(duration_s, 2),
-                "epsilon_spent": round(round_epsilon, 5),
+                "epsilon_spent":    round(round_eps, 5),
                 "cumulative_epsilon": round(cumulative_epsilon, 4),
+                "bytes_total":      total_bytes,
             }
 
-            # Persist to DB
             db.insert_round(round_summary)
             db.insert_client_metrics(round_client_metrics)
 
-            # Update client last_round
-            for c in active_clients:
-                c["last_round"] = round_num
-                c["n_samples"] = next(
-                    m["n_samples"] for m in round_client_metrics if m["client_id"] == c["client_id"]
-                )
-                c["status"] = "connected"
-            if round_num > 27:
-                CLIENT_CONFIG[5]["status"] = "disconnected"
-            db.upsert_clients([{**c, "status": sim_state["client_statuses"].get(c["client_id"], "idle")}
-                                for c in CLIENT_CONFIG])
+            # Update client DB records
+            updated_records = []
+            for c in ALL_CLIENTS:
+                m_list = [m for m in round_client_metrics if m["client_id"] == c.id]
+                updated_records.append({
+                    "id": c.id, "client_id": c.id, "tier": c.tier,
+                    "status": sim_state["client_statuses"].get(c.id, "idle"),
+                    "n_samples": m_list[0]["n_samples"] if m_list else 0,
+                    "cpu_limit": c.cpu_limit, "ram_limit_mb": c.ram_limit_mb,
+                    "batch_size": c.batch_size, "local_epochs": c.local_epochs,
+                    "compression_enabled": c.compression != "none",
+                    "last_round": round_num,
+                })
+            db.upsert_clients(updated_records)
 
             with _state_lock:
                 sim_state["rounds"].append(round_summary)
-                for c in active_clients:
-                    sim_state["client_statuses"][c["client_id"]] = "connected"
+                sim_state["servers"] = aggregator.servers_to_dict()
 
             broadcast("round_complete", {
                 "round": round_num,
-                "global_accuracy": round_summary["global_accuracy"],
-                "global_loss": round_summary["global_loss"],
-                "epsilon_spent": round_summary["epsilon_spent"],
+                "global_accuracy":    round_summary["global_accuracy"],
+                "global_loss":        round_summary["global_loss"],
+                "epsilon_spent":      round_summary["epsilon_spent"],
                 "cumulative_epsilon": round_summary["cumulative_epsilon"],
-                "duration_seconds": round_summary["duration_seconds"],
-                "active_clients": len(active_clients),
-                "client_statuses": dict(sim_state["client_statuses"]),
+                "duration_seconds":   round_summary["duration_seconds"],
+                "active_clients":     round_summary["active_clients"],
+                "bytes_total":        total_bytes,
+                "client_statuses":    dict(sim_state["client_statuses"]),
+                "client_accuracies":  dict(sim_state["client_accuracies"]),
+                "servers":            aggregator.servers_to_dict(),
             })
 
             logger.info(
-                f"Round {round_num}/{total_rounds} — "
-                f"global acc={global_accuracy:.4f} loss={global_loss:.4f} "
-                f"ε={cumulative_epsilon:.4f}"
+                f"R{round_num}/{total_rounds} global acc={global_accuracy:.4f} "
+                f"loss={global_loss:.4f} Σε={cumulative_epsilon:.4f} "
+                f"bytes={total_bytes}"
             )
 
         with _state_lock:
@@ -277,30 +345,24 @@ def run_simulation(total_rounds: int = 30) -> None:
         broadcast("simulation_error", {"error": str(exc)})
 
 
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
 # FastAPI app
-# ─────────────────────────────────────────────
+# ─────────────────────────────────────────────────────────────────────────────
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    logger.info("FL MEDIC-NET API ready")
+    logger.info("FL MEDIC-NET heterogeneous API ready")
     yield
-    logger.info("FL MEDIC-NET API shutting down")
 
 
 app = FastAPI(title="FL MEDIC-NET Python Service", lifespan=lifespan)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/fl/healthz")
 async def health():
-    return {"status": "ok", "runtime": "python", "torch_version": torch.__version__}
+    return {"status": "ok", "runtime": "python", "torch_version": torch.__version__,
+            "clients": len(ALL_CLIENTS), "servers": len(ALL_SERVERS)}
 
 
 @app.get("/fl/status")
@@ -313,20 +375,12 @@ async def status():
 async def start_simulation():
     with _state_lock:
         if sim_state["status"] == "running":
-            return JSONResponse({"error": "Simulation already running"}, status_code=409)
-        sim_state.update({
-            "status": "idle",
-            "current_round": 0,
-            "rounds": [],
-            "error": None,
-            "started_at": datetime.now(timezone.utc).isoformat(),
-            "completed_at": None,
-            "client_statuses": {c["client_id"]: "idle" for c in CLIENT_CONFIG},
-        })
+            return JSONResponse({"error": "Already running"}, status_code=409)
+        sim_state.update(_init_state())
+        sim_state["started_at"] = datetime.now(timezone.utc).isoformat()
 
-    thread = threading.Thread(target=run_simulation, args=(30,), daemon=True)
-    thread.start()
-    return {"started": True, "message": "FL simulation launched on background thread"}
+    threading.Thread(target=run_simulation, args=(30,), daemon=True).start()
+    return {"started": True, "message": "Dual-server FL simulation launched"}
 
 
 @app.post("/fl/reset")
@@ -334,28 +388,17 @@ async def reset():
     with _state_lock:
         if sim_state["status"] == "running":
             return JSONResponse({"error": "Cannot reset while running"}, status_code=409)
-        sim_state.update({
-            "status": "idle",
-            "current_round": 0,
-            "rounds": [],
-            "error": None,
-            "started_at": None,
-            "completed_at": None,
-            "client_statuses": {c["client_id"]: "idle" for c in CLIENT_CONFIG},
-        })
+        sim_state.update(_init_state())
     return {"reset": True}
 
 
 async def event_generator() -> AsyncGenerator[str, None]:
-    """SSE generator — each subscriber gets its own queue."""
-    q: queue.Queue = queue.Queue(maxsize=256)
+    q: queue.Queue = queue.Queue(maxsize=512)
     _subscribers.append(q)
     try:
-        # Send current state immediately on connect (includes static model metadata)
         with _state_lock:
             snapshot = {**sim_state, **_MODEL_META}
         yield f"data: {json.dumps({'type': 'snapshot', 'data': snapshot})}\n\n"
-
         while True:
             try:
                 msg = q.get(timeout=15)
@@ -363,20 +406,17 @@ async def event_generator() -> AsyncGenerator[str, None]:
             except queue.Empty:
                 yield ": heartbeat\n\n"
     finally:
-        if q in _subscribers:
+        try:
             _subscribers.remove(q)
+        except ValueError:
+            pass
 
 
 @app.get("/fl/stream")
 async def stream():
     return StreamingResponse(
-        event_generator(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-            "Connection": "keep-alive",
-        },
+        event_generator(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
     )
 
 

@@ -1,0 +1,107 @@
+Refine and extend the existing codebase by adding support for a heterogeneous federated learning environment with the following advanced features and enhancements:
+
+* Integrate **2 federated servers** into the current architecture to handle distributed coordination, model aggregation, synchronization, and fault tolerance.
+* Add **2 heterogeneous federated clients**:
+
+  * A **high-performance client** capable of training the full CNN model with higher computational capacity.
+  * A **low-performance client** with limited resources that requires optimized and lightweight training strategies.
+
+Enhance the existing CNN-based federated learning implementation with adaptive mechanisms that allow the model and training process to dynamically adjust according to client hardware capabilities.
+
+Required additions and refinements:
+
+1. **Heterogeneous Client Adaptation**
+
+   * Modify the current CNN training pipeline to support different client capabilities.
+   * Enable:
+
+     * dynamic batch sizing,
+     * adaptive epoch allocation,
+     * selective layer freezing,
+     * lightweight CNN variants for weaker devices,
+     * optional model pruning or quantization.
+   * Ensure the low-performance client can participate efficiently without significantly degrading global model accuracy.
+
+2. **Dual Federated Server Support**
+
+   * Extend the architecture to support two federated servers.
+   * Implement:
+
+     * server synchronization,
+     * distributed aggregation,
+     * backup/failover handling,
+     * load balancing between servers if applicable.
+
+3. **Federated Aggregation Improvements**
+
+   * Refine the existing aggregation logic using:
+
+     * FedAvg,
+     * weighted averaging based on client capability,
+     * or adaptive aggregation strategies.
+   * Ensure stable convergence in heterogeneous environments.
+
+4. **Client Performance Simulation**
+
+   * Simulate realistic hardware differences between clients.
+   * Add configurable constraints such as:
+
+     * slower computation,
+     * limited memory,
+     * reduced bandwidth,
+     * intermittent connectivity for weaker clients.
+
+5. **Monitoring and Metrics**
+
+   * Add detailed monitoring and logging for:
+
+     * training latency,
+     * communication overhead,
+     * local/global accuracy,
+     * resource consumption,
+     * client participation rate,
+     * convergence speed.
+   * Generate comparative performance reports between clients.
+
+6. **Communication Optimization**
+
+   * Reduce communication costs using:
+
+     * compressed model updates,
+     * partial parameter sharing,
+     * gradient compression,
+     * or asynchronous update handling.
+
+7. **Codebase Refinement**
+
+   * Refactor the existing implementation for modularity and scalability.
+   * Improve:
+
+     * folder structure,
+     * configuration management,
+     * reusable training components,
+     * server-client abstraction layers,
+     * documentation and comments.
+
+8. **Testing and Validation**
+
+   * Add tests validating:
+
+     * federated synchronization,
+     * server redundancy,
+     * heterogeneous training compatibility,
+     * aggregation correctness,
+     * and CNN adaptation behavior.
+
+9. **Documentation Updates**
+
+   * Update project documentation to explain:
+
+     * the heterogeneous federated learning setup,
+     * server architecture,
+     * CNN adaptation strategy,
+     * optimization techniques,
+     * scalability considerations,
+     * and experimental results.
+
+The goal is to transform the existing federated learning codebase into a robust heterogeneous federated CNN system capable of efficiently training across devices with significantly different computational capabilities while maintaining scalability, resilience, and high model performance.
