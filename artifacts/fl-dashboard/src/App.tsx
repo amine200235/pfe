@@ -13,6 +13,8 @@ import Privacy from "@/pages/privacy";
 import Communication from "@/pages/communication";
 import Simulation from "@/pages/simulation";
 import Architecture from "@/pages/architecture";
+import Inference from "@/pages/inference";
+import Analytics from "@/pages/analytics";
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -35,6 +37,8 @@ function Router() {
         <Route path="/communication" component={Communication} />
         <Route path="/simulation" component={Simulation} />
         <Route path="/architecture" component={Architecture} />
+        <Route path="/inference" component={Inference} />
+        <Route path="/analytics" component={Analytics} />
         <Route component={NotFound} />
       </Switch>
     </Layout>

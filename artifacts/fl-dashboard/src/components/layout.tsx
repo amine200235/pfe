@@ -1,6 +1,6 @@
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
-import { Activity, Users, Shield, Radio, Database, ChevronRight, Stethoscope, FlaskConical, Network } from "lucide-react";
+import { Activity, Users, Shield, Radio, Database, ChevronRight, Stethoscope, FlaskConical, Network, Microscope, BarChart3 } from "lucide-react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Overview", icon: Activity },
@@ -13,6 +13,8 @@ const NAV_ITEMS = [
 const SIM_ITEMS = [
   { href: "/simulation",   label: "Live Simulation", icon: FlaskConical },
   { href: "/architecture", label: "Architecture",    icon: Network },
+  { href: "/inference",    label: "Image Inference", icon: Microscope },
+  { href: "/analytics",    label: "FL Analytics",    icon: BarChart3 },
 ];
 
 export function Layout({ children }: { children: React.ReactNode }) {

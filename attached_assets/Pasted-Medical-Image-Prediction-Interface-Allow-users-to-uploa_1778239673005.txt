@@ -1,0 +1,282 @@
+Medical Image Prediction Interface
+
+
+Allow users to upload external medical images (not limited to the training dataset).
+
+
+The system should preprocess the uploaded image and run inference using the trained global CNN model.
+
+
+Display a prediction result indicating:
+
+
+infected / non-infected,
+
+
+confidence score,
+
+
+probability distribution,
+
+
+and inference latency.
+
+
+
+
+Support common image formats such as JPG, PNG, and JPEG.
+
+
+
+
+Interactive Dashboard and Monitoring UI
+
+
+Build a modern interface/dashboard that visualizes the federated learning process in real time.
+
+
+Display:
+
+
+global accuracy,
+
+
+local client accuracy,
+
+
+precision,
+
+
+recall,
+
+
+F1-score,
+
+
+loss curves,
+
+
+communication latency,
+
+
+bandwidth usage,
+
+
+training rounds,
+
+
+convergence rate,
+
+
+and resource utilization per client.
+
+
+
+
+Include a configurable “target performance goal” section showing:
+
+
+desired accuracy threshold,
+
+
+desired precision target,
+
+
+current progress toward target,
+
+
+estimated remaining rounds to convergence.
+
+
+
+
+
+
+Real-Time Federated Metrics Visualization
+
+
+Add dynamic graphs comparing:
+
+
+high-performance client metrics,
+
+
+low-performance client metrics,
+
+
+and global model metrics.
+
+
+
+
+Show how heterogeneous hardware affects training speed and contribution quality.
+
+
+Visualize:
+
+
+per-round accuracy,
+
+
+per-round loss,
+
+
+aggregation impact,
+
+
+and participation frequency.
+
+
+
+
+
+
+Non-IID Data Divergence Analysis
+
+
+Implement an inter-round comparison report that analyzes client convergence behavior under Non-IID data distribution.
+
+
+Plot:
+
+
+per-client accuracy divergence over time,
+
+
+local vs global model drift,
+
+
+convergence gaps between high-tier and low-tier clients,
+
+
+and the effect of data skew on federated aggregation quality.
+
+
+
+
+Include statistical insights and visual comparisons showing:
+
+
+how each client evolves during training,
+
+
+synchronization efficiency,
+
+
+and stability of the global model.
+
+
+
+
+
+
+Advanced Federated Analytics
+
+
+Add comparison reports for:
+
+
+local model vs global model performance,
+
+
+client contribution weighting,
+
+
+communication efficiency,
+
+
+and heterogeneous adaptation effectiveness.
+
+
+
+
+Generate exportable reports and logs for experiments.
+
+
+
+
+Prediction Explainability
+
+
+Add explainability tools such as:
+
+
+Grad-CAM,
+
+
+saliency maps,
+
+
+or heatmaps
+
+
+
+
+so users can visually understand which image regions influenced the infection prediction.
+
+
+
+
+Frontend Enhancements
+
+
+Create a clean and responsive interface with:
+
+
+drag-and-drop image upload,
+
+
+live federated training updates,
+
+
+prediction cards,
+
+
+metric widgets,
+
+
+and comparison charts.
+
+
+
+
+Include separate sections for:
+
+
+training monitoring,
+
+
+inference testing,
+
+
+federated analytics,
+
+
+and client performance comparison.
+
+
+
+
+
+
+System Objective
+
+
+The final platform should not only train a CNN using heterogeneous federated learning, but also function as an intelligent medical diagnostic dashboard capable of:
+
+
+real-time federated monitoring,
+
+
+external image diagnosis,
+
+
+convergence analysis,
+
+
+and detailed performance tracking across heterogeneous devices and Non-IID client environments.
+
+
+
+
+

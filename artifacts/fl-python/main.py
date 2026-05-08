@@ -23,7 +23,7 @@ from typing import AsyncGenerator
 
 import torch
 import uvicorn
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -32,7 +32,13 @@ from fl_client import train_client, capability_score
 from fl_data import generate_client_data, get_dataloader
 from fl_model import get_fresh_model, fedavg
 from fl_server import HierarchicalAggregator
+from inference import preprocess_image, predict, grad_cam_b64
 import db
+
+# Module-level global model for inference (updated after each FL round)
+_global_model = get_fresh_model()
+_model_trained = False
+_infer_lock = threading.Lock()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -251,6 +257,12 @@ def run_simulation(total_rounds: int = 30) -> None:
             # ── Global hierarchical aggregation ───────────────────────────────
             aggregator.global_aggregate(round_num)
 
+            # ── Expose trained model for inference endpoint ───────────────────
+            global _global_model, _model_trained
+            with _infer_lock:
+                _global_model = aggregator.global_model
+                _model_trained = True
+
             # ── Global evaluation ─────────────────────────────────────────────
             aggregator.global_model.eval()
             eval_images, eval_labels, _, _ = generate_client_data(
@@ -410,6 +422,46 @@ async def event_generator() -> AsyncGenerator[str, None]:
             _subscribers.remove(q)
         except ValueError:
             pass
+
+
+@app.post("/fl/predict")
+async def predict_image(file: UploadFile = File(...)):
+    """
+    Run inference on an uploaded medical image.
+    Returns label, confidence, probability distribution, latency, and Grad-CAM heatmap.
+    """
+    try:
+        image_bytes = await file.read()
+        if len(image_bytes) == 0:
+            return JSONResponse({"error": "Empty file"}, status_code=400)
+
+        with _infer_lock:
+            model = _global_model
+            trained = _model_trained
+
+        tensor = preprocess_image(image_bytes)
+        label, confidence, probs, latency_ms = predict(model, tensor)
+
+        # Grad-CAM (runs in the same thread — model is CPU-only, fast)
+        cam_b64 = grad_cam_b64(model, tensor, image_bytes)
+
+        result = {
+            "label": label,
+            "confidence": confidence,
+            "probabilities": probs,
+            "latency_ms": latency_ms,
+            "gradcam_b64": cam_b64,
+            "model_trained": trained,
+        }
+        if not trained:
+            result["warning"] = (
+                "Model has not been trained yet. Run the simulation first for meaningful predictions."
+            )
+        return JSONResponse(content=result)
+
+    except Exception as exc:
+        logger.exception("Inference failed")
+        return JSONResponse({"error": str(exc)}, status_code=500)
 
 
 @app.get("/fl/stream")
