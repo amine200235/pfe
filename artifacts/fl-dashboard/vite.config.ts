@@ -66,6 +66,26 @@ export default defineConfig({
     fs: {
       strict: true,
     },
+    proxy: {
+      // All /fl/* requests → Python FastAPI service
+      "/fl": {
+        target: `http://127.0.0.1:${process.env.FL_PORT ?? "8000"}`,
+        changeOrigin: true,
+        // Disable buffering so SSE (text/event-stream) streams in real-time
+        configure: (proxy) => {
+          proxy.on("proxyReq", (_proxyReq, req) => {
+            if (req.url?.includes("/fl/stream")) {
+              _proxyReq.setHeader("Cache-Control", "no-cache");
+            }
+          });
+        },
+      },
+      // All /api/* requests → Express API server
+      "/api": {
+        target: `http://127.0.0.1:${process.env.API_PORT ?? "8080"}`,
+        changeOrigin: true,
+      },
+    },
   },
   preview: {
     port,

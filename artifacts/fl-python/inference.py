@@ -33,8 +33,7 @@ def preprocess_image(image_bytes: bytes) -> torch.Tensor:
     """
     img = Image.open(io.BytesIO(image_bytes)).convert("L")  # grayscale
     img = img.resize((32, 32), Image.LANCZOS)
-    arr = np.array(img, dtype=np.float32) / 255.0
-    arr = (arr - 0.5) / 0.5          # normalise to [-1, 1]
+    arr = np.array(img, dtype=np.float32) / 255.0  # [0, 1] — matches training preprocessing
     return torch.from_numpy(arr).unsqueeze(0).unsqueeze(0)  # (1,1,32,32)
 
 

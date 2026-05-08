@@ -8,10 +8,11 @@ import {
   CartesianGrid, Tooltip, Legend, BarChart, Bar,
 } from "recharts";
 import {
-  Play, RotateCcw, Brain, Server, ShieldAlert, Activity,
+  Play, RotateCcw, Brain, Server, Activity,
   Wifi, WifiOff, Loader2, Terminal, Zap, Lock, Database,
-  AlertTriangle, CheckCircle2, Radio, ArrowRightLeft,
+  Radio, ArrowRightLeft,
 } from "lucide-react";
+import { useFlConfig, getTierUi, buildClientSpecs } from "@/hooks/use-fl-config";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -62,44 +63,22 @@ interface SimStatus {
 interface LogEntry { ts: string; level: "info" | "success" | "warn" | "error"; msg: string }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Client definitions (8 clients, 5 tiers)
-// ─────────────────────────────────────────────────────────────────────────────
-
-const CLIENT_DEFS = [
-  { id: "client_7", tier: "S", label: "Hospital 7", server: 0, specs: "2.0 CPU · 4G · batch 32 · 5 epochs" },
-  { id: "client_1", tier: "A", label: "Hospital 1", server: 0, specs: "1.0 CPU · 1G · batch 16" },
-  { id: "client_2", tier: "A", label: "Hospital 2", server: 0, specs: "1.0 CPU · 1G · batch 16" },
-  { id: "client_3", tier: "B", label: "Hospital 3", server: 0, specs: "0.75 CPU · 768M · stem frozen" },
-  { id: "client_4", tier: "B", label: "Hospital 4", server: 1, specs: "0.75 CPU · 768M · stem frozen" },
-  { id: "client_5", tier: "C", label: "Hospital 5", server: 1, specs: "0.5 CPU · 384M · INT8" },
-  { id: "client_6", tier: "C", label: "Hospital 6", server: 1, specs: "0.5 CPU · 384M · INT8 · drops R28" },
-  { id: "client_8", tier: "D", label: "Hospital 8", server: 1, specs: "0.25 CPU · 128M · LightCNN · sparse · 1.5 Mbps" },
-];
-
-const TIER_META: Record<string, { color: string; badge: string; label: string }> = {
-  S: { color: "text-purple-400",  badge: "bg-purple-400/10 text-purple-400 border-purple-400/20",  label: "GPU Server" },
-  A: { color: "text-chart-1",     badge: "bg-chart-1/10 text-chart-1 border-chart-1/20",           label: "GPU WS" },
-  B: { color: "text-chart-2",     badge: "bg-chart-2/10 text-chart-2 border-chart-2/20",           label: "CPU WS" },
-  C: { color: "text-chart-5",     badge: "bg-chart-5/10 text-chart-5 border-chart-5/20",           label: "Edge INT8" },
-  D: { color: "text-orange-400",  badge: "bg-orange-400/10 text-orange-400 border-orange-400/20",  label: "Ultra-Edge" },
-};
-
-const SERVER_COLORS = ["hsl(var(--chart-1))", "hsl(var(--chart-2))"];
-
-// ─────────────────────────────────────────────────────────────────────────────
 // Sub-components
 // ─────────────────────────────────────────────────────────────────────────────
 
-function ClientCard({ def, status, accuracy, bytes }: {
-  def: typeof CLIENT_DEFS[0];
+function ClientCard({ clientId, tier, label, specs, status, accuracy, bytes }: {
+  clientId: string;
+  tier: string;
+  label: string;
+  specs: string;
   status: string;
   accuracy: number | null;
   bytes: number;
 }) {
-  const isTraining    = status === "training";
-  const isDisconnected= status === "disconnected" || status === "dropout";
-  const isConnected   = status === "connected";
-  const meta = TIER_META[def.tier] ?? TIER_META["B"];
+  const isTraining     = status === "training";
+  const isDisconnected = status === "disconnected" || status === "dropout";
+  const isConnected    = status === "connected";
+  const meta = getTierUi(tier);
 
   return (
     <div className={cn(
@@ -115,13 +94,13 @@ function ClientCard({ def, status, accuracy, bytes }: {
             isTraining ? "text-primary animate-pulse" : isConnected ? "text-accuracy" :
             isDisconnected ? "text-destructive" : "text-muted-foreground"
           )} />
-          <span className="font-mono text-[11px] font-semibold">{def.id}</span>
+          <span className="font-mono text-[11px] font-semibold">{clientId}</span>
         </div>
         <Badge variant="outline" className={cn("text-[9px] px-1 py-0", meta.badge)}>
-          T{def.tier}
+          T{tier}
         </Badge>
       </div>
-      <p className="font-mono text-[9px] text-muted-foreground mb-1.5 leading-tight">{def.specs}</p>
+      <p className="font-mono text-[9px] text-muted-foreground mb-1.5 leading-tight">{specs}</p>
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-1">
           {isTraining     && <><Loader2 className="h-2.5 w-2.5 text-primary animate-spin" /><span className="text-[9px] font-mono text-primary">training</span></>}
@@ -192,17 +171,13 @@ function ServerCard({ server }: { server: ServerInfo }) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function Simulation() {
+  const { data: flConfig } = useFlConfig();
+
   const [status, setStatus]           = useState<SimStatus | null>(null);
   const [rounds, setRounds]           = useState<RoundSummary[]>([]);
-  const [clientStatuses, setClientStatuses] = useState<Record<string, string>>(
-    Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, "idle"]))
-  );
-  const [clientBytes, setClientBytes] = useState<Record<string, number>>(
-    Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, 0]))
-  );
-  const [clientAccuracies, setClientAccuracies] = useState<Record<string, number | null>>(
-    Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, null]))
-  );
+  const [clientStatuses, setClientStatuses] = useState<Record<string, string>>({});
+  const [clientBytes, setClientBytes] = useState<Record<string, number>>({});
+  const [clientAccuracies, setClientAccuracies] = useState<Record<string, number | null>>({});
   const [servers, setServers]         = useState<ServerInfo[]>([]);
   const [log, setLog]                 = useState<LogEntry[]>([]);
   const [connected, setConnected]     = useState(false);
@@ -210,6 +185,17 @@ export default function Simulation() {
   const [isResetting, setIsResetting] = useState(false);
 
   const logRef = useRef<HTMLDivElement>(null);
+
+  // Derive client defs from config (dynamic — no hardcoded array)
+  const clientDefs = flConfig?.clients?.map((c) => ({
+    id: c.id,
+    tier: c.tier,
+    label: `Hospital ${c.id.split("_").pop()}`,
+    server: c.server_id,
+    specs: buildClientSpecs(c),
+  })) ?? [];
+
+  const totalRounds = status?.total_rounds ?? flConfig?.total_rounds ?? 30;
 
   const addLog = useCallback((level: LogEntry["level"], msg: string) => {
     const ts = new Date().toLocaleTimeString("en-US", { hour12: false });
@@ -252,9 +238,9 @@ export default function Simulation() {
 
           case "simulation_started":
             setRounds([]);
-            setClientBytes(Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, 0])));
-            setClientAccuracies(Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, null])));
-            addLog("success", `Simulation started — ${data.clients} clients · ${data.servers} servers · PyTorch ${data.torch_version ?? ""}`);
+            setClientBytes({});
+            setClientAccuracies({});
+            addLog("success", `Simulation started — ${data.clients} clients · ${data.servers} servers`);
             break;
 
           case "round_started":
@@ -331,7 +317,7 @@ export default function Simulation() {
     setRounds([]);
     addLog("info", "Initiating dual-server heterogeneous FL simulation (PyTorch)...");
     try {
-      const r = await fetch("/fl/simulate", { method: "POST" });
+      const r = await fetch(`/fl/simulate?total_rounds=${totalRounds}`, { method: "POST" });
       const d = await r.json();
       if (!r.ok) { addLog("error", d.error ?? "Failed to start"); setIsStarting(false); }
     } catch { addLog("error", "Cannot reach Python service"); setIsStarting(false); }
@@ -342,9 +328,9 @@ export default function Simulation() {
     try {
       await fetch("/fl/reset", { method: "POST" });
       setRounds([]);
-      setClientStatuses(Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, "idle"])));
-      setClientBytes(Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, 0])));
-      setClientAccuracies(Object.fromEntries(CLIENT_DEFS.map((c) => [c.id, null])));
+      setClientStatuses({});
+      setClientBytes({});
+      setClientAccuracies({});
       setLog([]);
       setStatus((prev) => prev ? { ...prev, status: "idle", current_round: 0, rounds: [] } : prev);
       addLog("info", "Reset");
@@ -354,14 +340,16 @@ export default function Simulation() {
   const simRunning  = status?.status === "running";
   const simComplete = status?.status === "complete";
   const simError    = status?.status === "error";
-  const progress    = rounds.length / 30;
+  const progress    = totalRounds > 0 ? rounds.length / totalRounds : 0;
   const latestRound = rounds[rounds.length - 1];
 
-  // Bandwidth chart data — bytes per round (last 10)
   const bwData = rounds.slice(-10).map((r) => ({
     round: `R${r.round_number}`,
     kb: Math.round((r.bytes_total ?? 0) / 1024),
   }));
+
+  // Unique tiers that appear in config (for legend)
+  const uniqueTiers = [...new Set(clientDefs.map((c) => c.tier))];
 
   return (
     <div className="space-y-5 animate-in slide-in-from-bottom-4 duration-500 fade-in">
@@ -370,7 +358,10 @@ export default function Simulation() {
         <div>
           <h2 className="text-2xl font-bold tracking-tight">Live FL Simulation</h2>
           <p className="text-muted-foreground font-mono text-sm mt-1">
-            Dual-server · 8 heterogeneous clients · Tiers S/A/B/C/D · PyTorch FedProx + DP-SGD
+            {flConfig
+              ? `${flConfig.servers.length} servers · ${flConfig.clients.length} clients · Tiers ${flConfig.clients.map(c => c.tier).filter((v, i, a) => a.indexOf(v) === i).join("/")} · PyTorch FedProx + DP-SGD`
+              : "Dual-server heterogeneous FL · PyTorch FedProx + DP-SGD"
+            }
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
@@ -384,7 +375,7 @@ export default function Simulation() {
           {simRunning && (
             <Badge variant="outline" className="bg-primary/10 text-primary border-primary/20 font-mono text-xs">
               <Loader2 className="h-3 w-3 mr-1 animate-spin" />
-              R{status.current_round} / 30
+              R{status.current_round} / {totalRounds}
             </Badge>
           )}
           {simComplete && <Badge variant="outline" className="bg-accuracy/10 text-accuracy border-accuracy/20 font-mono text-xs">Complete</Badge>}
@@ -412,7 +403,7 @@ export default function Simulation() {
             </div>
             <div className="space-y-1">
               <div className="flex justify-between text-xs font-mono text-muted-foreground">
-                <span>Round {rounds.length} / 30</span>
+                <span>Round {rounds.length} / {totalRounds}</span>
                 <span>{(progress * 100).toFixed(0)}%</span>
               </div>
               <div className="h-2 w-full bg-secondary rounded-full overflow-hidden border border-border">
@@ -450,12 +441,12 @@ export default function Simulation() {
             {status ? (
               <div className="space-y-1.5 text-[11px] font-mono">
                 {[
-                  { icon: Brain,         label: "Architecture", value: status.architecture },
-                  { icon: Activity,      label: "Strategy",     value: status.fl_strategy },
-                  { icon: Lock,          label: "Privacy",      value: status.privacy },
-                  { icon: Zap,           label: "Compression",  value: status.quantisation },
-                  { icon: Server,        label: "Dataset",      value: status.dataset },
-                  { icon: ArrowRightLeft,label: "Tiers",        value: status.tiers ?? "S/A/B/C/D" },
+                  { icon: Brain,          label: "Architecture", value: status.architecture },
+                  { icon: Activity,       label: "Strategy",     value: status.fl_strategy },
+                  { icon: Lock,           label: "Privacy",      value: status.privacy },
+                  { icon: Zap,            label: "Compression",  value: status.quantisation },
+                  { icon: Server,         label: "Dataset",      value: status.dataset },
+                  { icon: ArrowRightLeft, label: "Tiers",        value: status.tiers ?? flConfig?.clients.map(c => c.tier).filter((v, i, a) => a.indexOf(v) === i).join("/") ?? "S/A/B/C/D" },
                 ].map(({ icon: Icon, label, value }) => (
                   <div key={label} className="flex items-start gap-1.5">
                     <Icon className="h-3 w-3 text-muted-foreground mt-0.5 shrink-0" />
@@ -473,58 +464,80 @@ export default function Simulation() {
       <Card className="border-card-border">
         <CardHeader className="pb-3">
           <CardTitle className="font-mono text-xs text-muted-foreground uppercase tracking-wider flex items-center gap-2">
-            <Database className="h-3.5 w-3.5" /> Federated Servers — Dual-Server Architecture
+            <Database className="h-3.5 w-3.5" /> Federated Servers
+            {flConfig && <span className="text-muted-foreground/50">— {flConfig.servers.length} servers</span>}
           </CardTitle>
         </CardHeader>
         <CardContent>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {servers.length > 0
               ? servers.map((srv) => <ServerCard key={srv.id} server={srv} />)
-              : [0, 1].map((i) => (
-                  <div key={i} className="rounded border border-border p-3 bg-secondary/20">
+              : (flConfig?.servers ?? [{id: 0}, {id: 1}]).map((s) => (
+                  <div key={s.id} className="rounded border border-border p-3 bg-secondary/20">
                     <div className="flex items-center gap-2 mb-1">
                       <Database className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span className="font-mono text-xs text-muted-foreground">Server-{i}</span>
+                      <span className="font-mono text-xs text-muted-foreground">
+                        {"name" in s ? s.name : `Server-${s.id}`}
+                      </span>
                     </div>
                     <p className="text-[10px] font-mono text-muted-foreground">Waiting for simulation...</p>
                   </div>
                 ))
             }
           </div>
-          <div className="mt-3 flex items-center gap-2 text-[10px] font-mono text-muted-foreground bg-secondary/30 border border-border rounded p-2">
-            <Radio className="h-3 w-3 shrink-0" />
-            Hierarchical FL: Server-0 (Tier S/A/B) → Server-1 (Tier B/C/D) → Global Aggregation
-          </div>
+          {flConfig && (
+            <div className="mt-3 flex items-center gap-2 text-[10px] font-mono text-muted-foreground bg-secondary/30 border border-border rounded p-2">
+              <Radio className="h-3 w-3 shrink-0" />
+              Hierarchical FL: {flConfig.servers.map(s => `${s.name} (${s.client_ids.join(",")})`).join(" → ")} → Global Aggregation
+            </div>
+          )}
         </CardContent>
       </Card>
 
-      {/* Client grid — 8 clients */}
+      {/* Client grid — fully dynamic */}
       <Card className="border-card-border">
         <CardHeader className="pb-3">
           <CardTitle className="font-mono text-xs text-muted-foreground uppercase tracking-wider flex items-center gap-2">
-            <Server className="h-3.5 w-3.5" /> Hospital Nodes (8 clients · 5 tiers)
+            <Server className="h-3.5 w-3.5" /> Hospital Nodes
+            {clientDefs.length > 0 && (
+              <span className="text-muted-foreground/50">
+                — {clientDefs.length} clients · {uniqueTiers.length} tiers
+              </span>
+            )}
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-            {CLIENT_DEFS.map((def) => (
-              <ClientCard
-                key={def.id}
-                def={def}
-                status={clientStatuses[def.id] ?? "idle"}
-                accuracy={clientAccuracies[def.id] ?? null}
-                bytes={clientBytes[def.id] ?? 0}
-              />
-            ))}
-          </div>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {Object.entries(TIER_META).map(([tier, meta]) => (
-              <div key={tier} className="flex items-center gap-1 text-[10px] font-mono">
-                <span className={cn("font-bold", meta.color)}>T{tier}</span>
-                <span className="text-muted-foreground">{meta.label}</span>
+          {clientDefs.length === 0 ? (
+            <p className="text-xs font-mono text-muted-foreground">Waiting for FL service config...</p>
+          ) : (
+            <>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {clientDefs.map((def) => (
+                  <ClientCard
+                    key={def.id}
+                    clientId={def.id}
+                    tier={def.tier}
+                    label={def.label}
+                    specs={def.specs}
+                    status={clientStatuses[def.id] ?? "idle"}
+                    accuracy={clientAccuracies[def.id] ?? null}
+                    bytes={clientBytes[def.id] ?? 0}
+                  />
+                ))}
               </div>
-            ))}
-          </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {uniqueTiers.map((tier) => {
+                  const meta = getTierUi(tier);
+                  return (
+                    <div key={tier} className="flex items-center gap-1 text-[10px] font-mono">
+                      <span className={cn("font-bold", meta.color)}>T{tier}</span>
+                      <span className="text-muted-foreground">{meta.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
         </CardContent>
       </Card>
 

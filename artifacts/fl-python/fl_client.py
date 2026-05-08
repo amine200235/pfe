@@ -27,8 +27,65 @@ from torch.utils.data import DataLoader
 
 from config import ClientConfig, C_CLIP, SIGMA, MU, DELTA, TIER_LR, SPARSIFY_TOPK_RATIO
 from fl_model import MedicalCNN, LightweightCNN, clone_model, get_model_for_tier
+from fl_data import using_real_data
+
+# Chest X-ray dataset: 1341 NORMAL (25.7%), 3875 PNEUMONIA (74.3%)
+# Up-weight the minority class so the model doesn't collapse to "always PNEUMONIA"
+_CLASS_WEIGHTS = (
+    torch.tensor([1.5, 1.0])   # Softened (2.89 -> 1.5) to avoid over-correction
+    if using_real_data() else
+    torch.tensor([1.0, 1.0])
+)
 
 logger = logging.getLogger(__name__)
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Polynomial Adaptation Mechanism
+# ─────────────────────────────────────────────────────────────────────────────
+
+def compute_polynomial_scaling(cap: float) -> Dict[str, float]:
+    """
+    Polynomial adaptation of model/training params based on capability S in [0,1].
+    Adjusts width, batch size, epochs, and pruning ratio.
+    """
+    # Width mult: cubic scaling for sharp reduction at low capability
+    # width = 0.4 + 0.6 * cap^2
+    width_mult = 0.4 + 0.6 * (cap ** 2)
+    
+    # Pruning: linear inverse scaling
+    pruning_ratio = 0.5 * (1.0 - cap)
+    
+    # Batch size & Epochs: linear scaling
+    batch_size = max(2, int(32 * cap))
+    epochs     = max(1, int(5 * cap))
+    
+    return {
+        "width_mult": round(width_mult, 3),
+        "pruning_ratio": round(pruning_ratio, 3),
+        "batch_size": batch_size,
+        "epochs": epochs,
+    }
+
+
+def _apply_pruning(model: nn.Module, ratio: float) -> None:
+    """Unstructured L1 pruning of conv/linear weights (in-place zero-out).
+
+    Avoids torch.nn.utils.prune which renames weight→weight_orig then re-registers
+    weight at the end of _parameters, silently reordering bias before weight and
+    breaking federated weight alignment during aggregation.
+    """
+    if ratio <= 0:
+        return
+    for module in model.modules():
+        if isinstance(module, (nn.Conv2d, nn.Linear)):
+            with torch.no_grad():
+                w = module.weight.data
+                flat = w.abs().flatten()
+                k = int(flat.numel() * ratio)
+                if k > 0:
+                    threshold = flat.kthvalue(k).values
+                    module.weight.data[w.abs() <= threshold] = 0.0
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Capability scoring
@@ -145,117 +202,120 @@ def _bytes_transferred(weights: List[torch.Tensor], compression: str) -> int:
 def train_client(
     cfg: ClientConfig,
     global_model: MedicalCNN,
-    dataloader: DataLoader,
+    dataloader_dummy: Optional[DataLoader],  # not used anymore, we create it dynamically
     n_samples: int,
     round_num: int,
 ) -> Tuple[Optional[List[torch.Tensor]], Dict]:
     """
-    Run local training for one FL client.
-
-    Returns (updated_weights, metrics) or (None, metrics) if client dropped out.
+    Run local training for one FL client using polynomial adaptation.
     """
     import numpy as np
+    from fl_data import generate_client_data, get_dataloader
+    
     t0 = time.time()
     rng = np.random.default_rng(round_num * 999 + hash(cfg.id) % 10000)
 
+    # 1. Compute Capability and Scaling
+    cap = capability_score(cfg)
+    scaling = compute_polynomial_scaling(cap)
+    
     # ── Intermittent connectivity (Tier C/D) ─────────────────────────────────
     if rng.random() < cfg.dropout_prob:
-        logger.info(f"[{cfg.id}] Skipped R{round_num} (simulated dropout)")
         return None, {
             "dropout": True,
             "loss": None, "accuracy": None,
             "epsilon_spent": 0.0, "duration_s": 0.0,
             "n_samples": n_samples, "bytes_up": 0,
             "sparsity_ratio": None,
-            "capability_score": capability_score(cfg),
+            "capability_score": cap,
+            "width_mult": scaling["width_mult"],
+            "pruning_ratio": scaling["pruning_ratio"],
         }
 
-    # ── Select and initialise local model ────────────────────────────────────
-    local_model = clone_model(get_model_for_tier(cfg.tier))
+    # 2. Adaptive Data Loader
+    images, labels, _, n_samples = generate_client_data(
+        int(cfg.id.split("_")[1]), cfg.tier, round_seed=round_num
+    )
+    dataloader = get_dataloader(images, labels, scaling["batch_size"])
 
-    # Transfer matching weights from global model
+    # 3. Adaptive Model Instantiation
+    local_model = clone_model(MedicalCNN(width_mult=scaling["width_mult"]))
+    
+    # Transfer matching weights (prefix-aligned)
     global_w = global_model.get_weights()
     local_w  = local_model.get_weights()
     aligned  = []
     for gw, lw in zip(global_w, local_w):
-        aligned.append(gw.clone() if gw.shape == lw.shape else lw.clone())
+        if gw.shape == lw.shape:
+            aligned.append(gw.clone())
+        else:
+            # Simple shape alignment: slice or pad
+            new_w = lw.clone()
+            slices = tuple(slice(0, min(s1, s2)) for s1, s2 in zip(gw.shape, lw.shape))
+            new_w[slices] = gw[slices]
+            aligned.append(new_w)
+    
     local_model.set_weights(aligned)
+    
+    # 4. Pruning
+    if scaling["pruning_ratio"] > 0:
+        _apply_pruning(local_model, scaling["pruning_ratio"])
+        
     local_model.train()
-
-    # Optionally freeze stem (saves FLOPS on Tier B/C/D)
     if cfg.freeze_stem:
         local_model.freeze_stem()
 
-    # ── Hyper-parameters ─────────────────────────────────────────────────────
+    # 5. Adaptive Hyperparams
     lr = TIER_LR[cfg.tier]
-    apply_dp = cfg.tier not in ("S",)   # Tier S skips DP (trusted environment)
+    apply_dp = cfg.tier not in ("S",)
 
     optimiser = torch.optim.SGD(
         filter(lambda p: p.requires_grad, local_model.parameters()),
         lr=lr, momentum=0.9
     )
-    criterion = nn.CrossEntropyLoss()
+    criterion = nn.CrossEntropyLoss(weight=_CLASS_WEIGHTS)
 
     total_loss = 0.0
     correct = 0
     total = 0
     grad_steps = 0
 
-    for _ep in range(cfg.local_epochs):
-        for images, labels in dataloader:
+    for _ep in range(scaling["epochs"]):
+        for img, lbl in dataloader:
             optimiser.zero_grad()
-            outputs = local_model(images)
-            loss = criterion(outputs, labels)
-
-            # FedProx (only where shapes match global model)
+            out = local_model(img)
+            loss = criterion(out, lbl)
+            
             try:
                 loss = loss + _fedprox_penalty(local_model, global_model)
-            except Exception:
-                pass  # shape mismatch (LightweightCNN) — skip proximal term
+            except Exception: pass
 
             loss.backward()
-
-            if apply_dp:
-                _apply_dp_sgd(local_model, len(labels))
-
+            if apply_dp: _apply_dp_sgd(local_model, len(lbl))
             optimiser.step()
+            
             grad_steps += 1
-            total_loss += loss.item() * len(labels)
-            preds = outputs.argmax(dim=1)
-            correct += (preds == labels).sum().item()
-            total += len(labels)
+            total_loss += loss.item() * len(lbl)
+            correct += (out.argmax(dim=1) == lbl).sum().item()
+            total += len(lbl)
 
     avg_loss  = total_loss / max(total, 1)
     accuracy  = correct    / max(total, 1)
     epsilon   = _compute_epsilon(grad_steps, SIGMA) if apply_dp else 0.0
 
-    # ── Post-processing ───────────────────────────────────────────────────────
+    # 6. Post-processing & Sparsification
     updated_weights = [p.data.float().clone() for p in local_model.parameters()]
-
-    # INT8 quantisation (Tier C/D) — weight extraction already done above
-    if "int8" in cfg.compression:
-        logger.debug(f"[{cfg.id}] INT8 compression applied")
-
-    # Gradient sparsification (Tier D)
+    
+    # Tier D gets extra top-k sparsification on top of pruning
     sparsity_ratio = None
     if "sparse" in cfg.compression:
         updated_weights, sparsity_ratio = _sparsify_topk(
-            updated_weights,
-            [gw.clone() if gw.shape == uw.shape else uw for gw, uw in zip(global_w, updated_weights)],
+            updated_weights, aligned
         )
-        logger.debug(f"[{cfg.id}] Sparsified to {sparsity_ratio:.2%} non-zero")
 
     bytes_up = _bytes_transferred(updated_weights, cfg.compression)
-
-    # Simulate upload latency
     upload_s = (bytes_up / (cfg.bandwidth_mbps * 1e6 / 8)) if cfg.bandwidth_mbps > 0 else 0
-
     duration = time.time() - t0 + upload_s
-
-    logger.info(
-        f"[{cfg.id}] R{round_num} acc={accuracy:.4f} loss={avg_loss:.4f} "
-        f"ε={epsilon:.4f} bytes={bytes_up} t={duration:.2f}s"
-    )
 
     return updated_weights, {
         "dropout": False,
@@ -266,5 +326,9 @@ def train_client(
         "n_samples": n_samples,
         "bytes_up": bytes_up,
         "sparsity_ratio": sparsity_ratio,
-        "capability_score": capability_score(cfg),
+        "capability_score": cap,
+        "width_mult": scaling["width_mult"],
+        "pruning_ratio": scaling["pruning_ratio"],
+        "batch_size": scaling["batch_size"],
+        "epochs": scaling["epochs"],
     }

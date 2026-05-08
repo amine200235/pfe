@@ -6,6 +6,15 @@ LightweightCNN — Compact model (Tier D).  ~3.2K params, minimal conv layers.
 
 Both share the same weight-exchange interface (get_weights / set_weights)
 so the server-side aggregation code is model-agnostic.
+
+Note: GroupNorm is used instead of BatchNorm throughout.  In federated
+learning, model weights are aggregated across clients via FedAvg, but
+BatchNorm *buffers* (running_mean / running_var) are not parameters and
+are therefore never transferred.  After aggregation each server holds
+weights calibrated on one distribution but running stats from another,
+causing eval-mode inference to produce garbage activations.  GroupNorm
+computes statistics per sample per group — no running stats, no
+train/eval discrepancy, correct behavior after FedAvg.
 """
 
 import copy
@@ -20,18 +29,18 @@ import torch.nn as nn
 # ─────────────────────────────────────────────────────────────────────────────
 
 class DepthwiseSeparableConv(nn.Module):
-    """Depthwise separable convolution (EfficientNet-style, SiLU activation)."""
+    """Depthwise separable convolution with GroupNorm + SiLU (EfficientNet-style)."""
 
     def __init__(self, in_ch: int, out_ch: int, stride: int = 1):
         super().__init__()
-        self.dw = nn.Conv2d(in_ch, in_ch, 3, stride=stride, padding=1,
-                            groups=in_ch, bias=False)
-        self.pw = nn.Conv2d(in_ch, out_ch, 1, bias=False)
-        self.bn = nn.BatchNorm2d(out_ch)
-        self.act = nn.SiLU()
+        self.dw   = nn.Conv2d(in_ch, in_ch, 3, stride=stride, padding=1,
+                              groups=in_ch, bias=False)
+        self.pw   = nn.Conv2d(in_ch, out_ch, 1, bias=False)
+        self.norm = nn.GroupNorm(min(4, out_ch), out_ch)  # 4 groups, no running stats
+        self.act  = nn.SiLU()
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.act(self.bn(self.pw(self.dw(x))))
+        return self.act(self.norm(self.pw(self.dw(x))))
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -46,18 +55,25 @@ class MedicalCNN(nn.Module):
     Output: (B, 2)   [Normal, Pneumonia]
     """
 
-    def __init__(self, num_classes: int = 2, dropout: float = 0.2):
+    def __init__(self, num_classes: int = 2, dropout: float = 0.2, width_mult: float = 1.0):
         super().__init__()
+        self.width_mult = width_mult
+        
+        # Ensure channel counts are multiples of 4 for GroupNorm
+        def _make_div(v): return max(8, int(v * width_mult + 2) // 4 * 4)
+
+        c1, c2, c3, c4 = _make_div(32), _make_div(64), _make_div(128), _make_div(256)
+
         self.stem = nn.Sequential(
-            nn.Conv2d(1, 16, 3, padding=1, bias=False),
-            nn.BatchNorm2d(16), nn.SiLU(),
+            nn.Conv2d(1, c1, 3, padding=1, bias=False),
+            nn.GroupNorm(min(8, c1), c1), nn.SiLU(),
         )
-        self.block1 = DepthwiseSeparableConv(16, 32,  stride=2)   # 16×16
-        self.block2 = DepthwiseSeparableConv(32, 64,  stride=2)   # 8×8
-        self.block3 = DepthwiseSeparableConv(64, 128, stride=2)   # 4×4
+        self.block1 = DepthwiseSeparableConv(c1, c2, stride=2)   # 16×16
+        self.block2 = DepthwiseSeparableConv(c2, c3, stride=2)   # 8×8
+        self.block3 = DepthwiseSeparableConv(c3, c4, stride=2)   # 4×4
         self.pool = nn.AdaptiveAvgPool2d(1)
         self.drop = nn.Dropout(dropout)
-        self.head = nn.Linear(128, num_classes)
+        self.head = nn.Linear(c4, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = self.stem(x)
@@ -77,7 +93,6 @@ class MedicalCNN(nn.Module):
         return sum(p.numel() for p in self.parameters() if p.requires_grad)
 
     def freeze_stem(self) -> None:
-        """Freeze stem layer (saves compute on resource-constrained clients)."""
         for p in self.stem.parameters():
             p.requires_grad = False
 
@@ -95,19 +110,17 @@ class LightweightCNN(nn.Module):
     Minimal CNN for ultra-low-resource clients (Tier D).
     Only 2 conv layers with 8/16 channels (~3.2K params).
     Same input/output spec as MedicalCNN so aggregation code is shared.
-
-    Note: weights are padded/trimmed when exchanging with MedicalCNN.
     """
 
     def __init__(self, num_classes: int = 2, dropout: float = 0.1):
         super().__init__()
         self.block1 = nn.Sequential(
             nn.Conv2d(1, 8, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(8), nn.ReLU(),
+            nn.GroupNorm(2, 8), nn.ReLU(),   # 2 groups × 4 channels
         )
         self.block2 = nn.Sequential(
             nn.Conv2d(8, 16, 3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(16), nn.ReLU(),
+            nn.GroupNorm(4, 16), nn.ReLU(),  # 4 groups × 4 channels
         )
         self.pool = nn.AdaptiveAvgPool2d(1)
         self.drop = nn.Dropout(dropout)
@@ -142,14 +155,12 @@ class LightweightCNN(nn.Module):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def get_model_for_tier(tier: str) -> MedicalCNN | LightweightCNN:
-    """Return the appropriate model variant for a given tier."""
     if tier == "D":
         return LightweightCNN()
     return MedicalCNN()
 
 
 def get_fresh_model() -> MedicalCNN:
-    """Return a freshly initialised full MedicalCNN (global model)."""
     return MedicalCNN()
 
 
@@ -167,15 +178,18 @@ def _align_weights(
 ) -> List[torch.Tensor]:
     """
     Pad/trim client weights to match the global model shape.
-    Used when a LightweightCNN client contributes to a MedicalCNN global model.
-    Only the matching prefix of tensors is transferred; the rest of the global
-    model is kept unchanged for that client.
+    Supports sliced weight merging for adaptive width clients.
     """
     aligned = [w.clone() for w in global_weights]
-    for i, (g, c) in enumerate(zip(global_weights, client_weights)):
-        if g.shape == c.shape:
-            aligned[i] = c
-        # Shape mismatch (lightweight vs full): skip — global layer unchanged
+    for i, (gw, cw) in enumerate(zip(global_weights, client_weights)):
+        if gw.shape == cw.shape:
+            aligned[i] = cw
+        else:
+            # Slice-based alignment: client trained on a subset of channels
+            slices = tuple(slice(0, min(gs, cs)) for gs, cs in zip(gw.shape, cw.shape))
+            temp = aligned[i].clone()
+            temp[slices] = cw[slices]
+            aligned[i] = temp
     return aligned
 
 

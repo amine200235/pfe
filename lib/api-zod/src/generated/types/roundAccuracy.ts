@@ -9,8 +9,10 @@
 export interface RoundAccuracy {
   roundNumber: number;
   globalAccuracy: number;
+  tierSAccuracy?: number;
   tierAAccuracy: number;
   tierBAccuracy: number;
   tierCAccuracy: number;
+  tierDAccuracy?: number;
   globalLoss: number;
 }

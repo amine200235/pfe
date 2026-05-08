@@ -13,4 +13,5 @@ export const ClientStatus = {
   disconnected: "disconnected",
   training: "training",
   idle: "idle",
+  dropout: "dropout",
 } as const;

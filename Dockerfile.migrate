@@ -1,0 +1,15 @@
+FROM node:24-slim
+
+RUN npm install -g pnpm --no-fund --no-audit
+
+WORKDIR /workspace
+
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY lib/db/ lib/db/
+
+# Strip the pnpm user-agent preinstall guard — not applicable inside Docker
+RUN node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json')); delete p.scripts.preinstall; fs.writeFileSync('package.json',JSON.stringify(p))"
+
+RUN pnpm install --frozen-lockfile --ignore-scripts --filter @workspace/db
+
+CMD ["pnpm", "--filter", "@workspace/db", "run", "push"]

@@ -1,0 +1,94 @@
+services:
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: fl
+      POSTGRES_PASSWORD: fl
+      POSTGRES_DB: fl
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fl"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Schema migration (runs once, exits, then api-server starts) ────────────
+  db-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.migrate
+    environment:
+      DATABASE_URL: postgresql://fl:fl@postgres:5432/fl
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: on-failure
+
+  # ── Python FL Service (FastAPI + PyTorch CPU) ──────────────────────────────
+  fl-python:
+    build:
+      context: ./artifacts/fl-python
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      FL_PORT: "8000"
+      DATABASE_URL: postgresql://fl:fl@postgres:5432/fl
+      CHEST_XRAY_DIR: /data/chest_xray
+    volumes:
+      - ./archive/chest_xray:/data/chest_xray:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/fl/healthz')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Express API Server ─────────────────────────────────────────────────────
+  api-server:
+    build:
+      context: .
+      dockerfile: artifacts/api-server/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: "8080"
+      DATABASE_URL: postgresql://fl:fl@postgres:5432/fl
+      FL_SERVICE_URL: http://fl-python:8000
+      NODE_ENV: production
+    depends_on:
+      db-migrate:
+        condition: service_completed_successfully
+      fl-python:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/api/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Frontend + nginx reverse proxy (single public entry point :80) ─────────
+  #
+  #  nginx routes:
+  #    /fl/stream  → fl-python:8000  (SSE — buffering disabled)
+  #    /fl/*       → fl-python:8000  (config, status, simulate, predict …)
+  #    /api/*      → api-server:8080 (metrics, clients, rounds …)
+  #    /*          → built React SPA
+  frontend:
+    build:
+      context: .
+      dockerfile: artifacts/fl-dashboard/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      api-server:
+        condition: service_healthy
+      fl-python:
+        condition: service_healthy
+
+volumes:
+  postgres_data:

@@ -47,3 +47,7 @@ Thumbs.db
 # Replit
 .cache/
 .local/
+
+# Dataset archive (too large for git)
+archive/
+simulation_system_logs.txt

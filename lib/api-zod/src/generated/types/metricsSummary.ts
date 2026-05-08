@@ -15,7 +15,10 @@ export interface MetricsSummary {
   totalClientsConnected: number;
   totalEpsilonSpent: number;
   averageDurationSeconds: number;
+  tierSAccuracy?: number;
   tierAAccuracy: number;
   tierBAccuracy: number;
   tierCAccuracy: number;
+  tierDAccuracy?: number;
+  totalBytesTransferred?: number;
 }

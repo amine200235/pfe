@@ -20,6 +20,14 @@ author = "agent"
 task = "workflow.run"
 args = "FL Python Service"
 
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "API Server"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "FL Dashboard"
+
 [[workflows.workflow]]
 name = "FL Python Service"
 author = "agent"
@@ -28,6 +36,30 @@ author = "agent"
 task = "shell.exec"
 args = "FL_PORT=8000 python artifacts/fl-python/main.py"
 waitForPort = 8000
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "API Server"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "PORT=8080 FL_SERVICE_URL=http://localhost:8000 pnpm --filter @workspace/api-server run dev"
+waitForPort = 8080
+
+[workflows.workflow.metadata]
+outputType = "console"
+
+[[workflows.workflow]]
+name = "FL Dashboard"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "PORT=8081 BASE_PATH=/ FL_PORT=8000 API_PORT=8080 pnpm --filter @workspace/fl-dashboard run dev"
+waitForPort = 8081
 
 [workflows.workflow.metadata]
 outputType = "console"

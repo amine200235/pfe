@@ -5,16 +5,16 @@
  * Federated Learning Dashboard API
  * OpenAPI spec version: 0.1.0
  */
-import type { ClientMetricEntryTier } from "./clientMetricEntryTier";
 
 export interface ClientMetricEntry {
   id: number;
   roundNumber: number;
   clientId: string;
-  tier: ClientMetricEntryTier;
+  tier: string;
   loss: number;
   accuracy: number;
   nSamples: number;
   durationSeconds: number;
   epsilonSpent: number;
+  bytesUp?: number;
 }

@@ -30,6 +30,7 @@ export const ListRoundsResponseItem = zod.object({
   completedAt: zod.coerce.date().nullish(),
   durationSeconds: zod.number().nullish(),
   epsilonSpent: zod.number(),
+  bytesTotal: zod.number().optional().default(0),
 });
 export const ListRoundsResponse = zod.array(ListRoundsResponseItem);
 
@@ -48,6 +49,7 @@ export const GetLatestRoundResponse = zod.object({
   completedAt: zod.coerce.date().nullish(),
   durationSeconds: zod.number().nullish(),
   epsilonSpent: zod.number(),
+  bytesTotal: zod.number().optional().default(0),
 });
 
 /**
@@ -69,6 +71,7 @@ export const GetRoundResponse = zod.object({
   completedAt: zod.coerce.date().nullish(),
   durationSeconds: zod.number().nullish(),
   epsilonSpent: zod.number(),
+  bytesTotal: zod.number().optional().default(0),
 });
 
 /**
@@ -77,8 +80,8 @@ export const GetRoundResponse = zod.object({
 export const ListClientsResponseItem = zod.object({
   id: zod.string(),
   clientId: zod.string(),
-  tier: zod.enum(["A", "B", "C"]),
-  status: zod.enum(["connected", "disconnected", "training", "idle"]),
+  tier: zod.string(),
+  status: zod.enum(["connected", "disconnected", "training", "idle", "dropout"]),
   lastRound: zod.number().nullish(),
   nSamples: zod.number(),
   cpuLimit: zod.number(),
@@ -99,8 +102,8 @@ export const GetClientParams = zod.object({
 export const GetClientResponse = zod.object({
   id: zod.string(),
   clientId: zod.string(),
-  tier: zod.enum(["A", "B", "C"]),
-  status: zod.enum(["connected", "disconnected", "training", "idle"]),
+  tier: zod.string(),
+  status: zod.enum(["connected", "disconnected", "training", "idle", "dropout"]),
   lastRound: zod.number().nullish(),
   nSamples: zod.number(),
   cpuLimit: zod.number(),
@@ -122,9 +125,12 @@ export const GetMetricsSummaryResponse = zod.object({
   totalClientsConnected: zod.number(),
   totalEpsilonSpent: zod.number(),
   averageDurationSeconds: zod.number(),
+  tierSAccuracy: zod.number().optional().default(0),
   tierAAccuracy: zod.number(),
   tierBAccuracy: zod.number(),
   tierCAccuracy: zod.number(),
+  tierDAccuracy: zod.number().optional().default(0),
+  totalBytesTransferred: zod.number().optional().default(0),
 });
 
 /**
@@ -133,9 +139,11 @@ export const GetMetricsSummaryResponse = zod.object({
 export const GetAccuracyOverRoundsResponseItem = zod.object({
   roundNumber: zod.number(),
   globalAccuracy: zod.number(),
+  tierSAccuracy: zod.number().optional().default(0),
   tierAAccuracy: zod.number(),
   tierBAccuracy: zod.number(),
   tierCAccuracy: zod.number(),
+  tierDAccuracy: zod.number().optional().default(0),
   globalLoss: zod.number(),
 });
 export const GetAccuracyOverRoundsResponse = zod.array(
@@ -154,13 +162,16 @@ export const GetPrivacyBudgetResponseItem = zod.object({
 export const GetPrivacyBudgetResponse = zod.array(GetPrivacyBudgetResponseItem);
 
 /**
- * @summary Get communication cost per tier per round
+ * @summary Get communication cost per tier per round (real bytes from simulation)
  */
 export const GetCommunicationCostResponseItem = zod.object({
   roundNumber: zod.number(),
-  tierA: zod.number(),
-  tierB: zod.number(),
-  tierC: zod.number(),
+  tierS: zod.number().optional().default(0),
+  tierA: zod.number().optional().default(0),
+  tierB: zod.number().optional().default(0),
+  tierC: zod.number().optional().default(0),
+  tierD: zod.number().optional().default(0),
+  totalBytes: zod.number().optional().default(0),
 });
 export const GetCommunicationCostResponse = zod.array(
   GetCommunicationCostResponseItem,
@@ -173,11 +184,12 @@ export const GetClientEntriesResponseItem = zod.object({
   id: zod.number(),
   roundNumber: zod.number(),
   clientId: zod.string(),
-  tier: zod.enum(["A", "B", "C"]),
+  tier: zod.string(),
   loss: zod.number(),
   accuracy: zod.number(),
   nSamples: zod.number(),
   durationSeconds: zod.number(),
   epsilonSpent: zod.number(),
+  bytesUp: zod.number().optional().default(0),
 });
 export const GetClientEntriesResponse = zod.array(GetClientEntriesResponseItem);

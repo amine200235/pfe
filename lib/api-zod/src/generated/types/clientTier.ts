@@ -9,7 +9,9 @@
 export type ClientTier = (typeof ClientTier)[keyof typeof ClientTier];
 
 export const ClientTier = {
+  S: "S",
   A: "A",
   B: "B",
   C: "C",
+  D: "D",
 } as const;

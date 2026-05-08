@@ -10,7 +10,9 @@ export type ClientMetricEntryTier =
   (typeof ClientMetricEntryTier)[keyof typeof ClientMetricEntryTier];
 
 export const ClientMetricEntryTier = {
+  S: "S",
   A: "A",
   B: "B",
   C: "C",
+  D: "D",
 } as const;

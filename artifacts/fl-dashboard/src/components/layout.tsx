@@ -1,5 +1,7 @@
 import { Link, useLocation } from "wouter";
 import { cn } from "@/lib/utils";
+import { useQuery } from "@tanstack/react-query";
+import { useFlConfig } from "@/hooks/use-fl-config";
 import { Activity, Users, Shield, Radio, Database, ChevronRight, Stethoscope, FlaskConical, Network, Microscope, BarChart3 } from "lucide-react";
 
 const NAV_ITEMS = [
@@ -17,8 +19,26 @@ const SIM_ITEMS = [
   { href: "/analytics",    label: "FL Analytics",    icon: BarChart3 },
 ];
 
+function useFlHealth() {
+  return useQuery<{ status: string }>({
+    queryKey: ["fl-health"],
+    queryFn: () =>
+      fetch("/fl/healthz")
+        .then((r) => (r.ok ? r.json() : Promise.reject()))
+        .catch(() => ({ status: "offline" })),
+    refetchInterval: 10_000,
+    staleTime: 0,
+  });
+}
+
 export function Layout({ children }: { children: React.ReactNode }) {
   const [location] = useLocation();
+  const { data: health } = useFlHealth();
+  const { data: flConfig } = useFlConfig();
+
+  const isLive = health?.status === "ok";
+  const primaryServer = flConfig?.servers.find((s) => s.role === "primary");
+  const aggregatorLabel = primaryServer?.name ?? "Node-0";
 
   return (
     <div className="flex min-h-screen bg-background text-foreground dark">
@@ -79,14 +99,21 @@ export function Layout({ children }: { children: React.ReactNode }) {
         </nav>
         <div className="p-4 border-t border-border bg-sidebar-accent/50">
           <div className="flex items-center justify-between text-xs font-mono">
-            <span className="text-muted-foreground">Status</span>
-            <span className="flex items-center gap-1.5 text-accuracy">
-              <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-accuracy opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-accuracy"></span>
+            <span className="text-muted-foreground">FL Service</span>
+            {isLive ? (
+              <span className="flex items-center gap-1.5 text-accuracy">
+                <span className="relative flex h-2 w-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-accuracy opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-2 w-2 bg-accuracy"></span>
+                </span>
+                LIVE
               </span>
-              LIVE
-            </span>
+            ) : (
+              <span className="flex items-center gap-1.5 text-muted-foreground">
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-muted-foreground/40"></span>
+                OFFLINE
+              </span>
+            )}
           </div>
         </div>
       </aside>
@@ -100,8 +127,8 @@ export function Layout({ children }: { children: React.ReactNode }) {
           </div>
           <div className="ml-auto flex items-center gap-4 text-sm font-mono">
             <div className="hidden sm:flex items-center gap-2 text-muted-foreground bg-secondary px-3 py-1 rounded-full border border-border">
-              <span className="w-2 h-2 rounded-full bg-primary/50"></span>
-              Aggregator: Node-0
+              <span className={cn("w-2 h-2 rounded-full", isLive ? "bg-primary/70" : "bg-muted-foreground/30")}></span>
+              Aggregator: {aggregatorLabel}
             </div>
           </div>
         </header>

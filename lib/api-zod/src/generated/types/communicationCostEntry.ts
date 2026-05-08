@@ -8,7 +8,10 @@
 
 export interface CommunicationCostEntry {
   roundNumber: number;
-  tierA: number;
-  tierB: number;
-  tierC: number;
+  tierS?: number;
+  tierA?: number;
+  tierB?: number;
+  tierC?: number;
+  tierD?: number;
+  totalBytes?: number;
 }
