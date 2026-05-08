@@ -36,9 +36,10 @@ from inference import preprocess_image, predict, grad_cam_b64
 import db
 
 # Module-level global model for inference (updated after each FL round)
-_global_model = get_fresh_model()
-_model_trained = False
-_infer_lock = threading.Lock()
+_global_model   = get_fresh_model()
+_baseline_model = get_fresh_model()   # stays permanently untrained (random weights)
+_model_trained  = False
+_infer_lock     = threading.Lock()
 
 logging.basicConfig(
     level=logging.INFO,
@@ -422,6 +423,63 @@ async def event_generator() -> AsyncGenerator[str, None]:
             _subscribers.remove(q)
         except ValueError:
             pass
+
+
+@app.post("/fl/compare")
+async def compare_models(file: UploadFile = File(...)):
+    """
+    Run the same image through both the untrained baseline CNN and the trained FL global model.
+    Returns a side-by-side comparison including Grad-CAM heatmaps for both.
+    """
+    try:
+        image_bytes = await file.read()
+        if len(image_bytes) == 0:
+            return JSONResponse({"error": "Empty file"}, status_code=400)
+
+        with _infer_lock:
+            fl_model  = _global_model
+            base_model = _baseline_model
+            trained   = _model_trained
+
+        tensor = preprocess_image(image_bytes)
+
+        # Run both models
+        bl_label, bl_conf, bl_probs, bl_lat = predict(base_model, tensor)
+        fl_label, fl_conf, fl_probs, fl_lat = predict(fl_model,   tensor)
+
+        # Grad-CAM for both
+        bl_cam = grad_cam_b64(base_model, tensor.clone(), image_bytes)
+        fl_cam = grad_cam_b64(fl_model,   tensor.clone(), image_bytes)
+
+        conf_delta = fl_conf - bl_conf
+        agreement  = fl_label == bl_label
+
+        return JSONResponse({
+            "baseline": {
+                "label": bl_label, "confidence": bl_conf,
+                "probabilities": bl_probs, "latency_ms": bl_lat,
+                "gradcam_b64": bl_cam,
+            },
+            "fl_model": {
+                "label": fl_label, "confidence": fl_conf,
+                "probabilities": fl_probs, "latency_ms": fl_lat,
+                "gradcam_b64": fl_cam,
+            },
+            "delta": {
+                "confidence_improvement": round(conf_delta, 4),
+                "models_agree": agreement,
+                "fl_trained": trained,
+            },
+            "model_trained": trained,
+            "warning": None if trained else (
+                "FL model has not been trained yet — both models use random weights. "
+                "Run the simulation first."
+            ),
+        })
+
+    except Exception as exc:
+        logger.exception("Compare inference failed")
+        return JSONResponse({"error": str(exc)}, status_code=500)
 
 
 @app.post("/fl/predict")
